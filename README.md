@@ -11,7 +11,7 @@
 
 Kern is a research and development project exploring what new hardware can do for Bitcoin self-custody. It takes the form of an air-gapped signing device on the ESP32-P4: the chip has no radio, so keys are generated and used on hardware that physically cannot reach a network. Transactions cross the air gap as QR codes or over an SD card.
 
-The goal is to explore ideas: new silicon, new interfaces, new backup and signing workflows. They get implemented, tested and documented in the open. Kern is a research platform and intends to stay one; it is not on a path to becoming a product.
+The goal is to raise the bar for what a self-custody signer can be: in reliability, security and user experience. Kern explores new silicon, new interfaces, and new backup and signing workflows, implements them, tests them and documents them in the open, so that what works here can be picked up by any project. Kern is a research platform and intends to stay one; it is not on a path to becoming a product.
 
 It signs PSBTs for single-sig, multisig and miniscript policies on both native segwit and taproot, built on [libwally](https://github.com/ElementsProject/libwally-core/), the same core library used by Blockstream Jade.
 
@@ -19,7 +19,7 @@ It signs PSBTs for single-sig, multisig and miniscript policies on both native s
 
 ## Hardware
 
-Kern supports five Waveshare ESP32-P4 boards and one Elecrow CrowPanel board:
+Kern supports five Waveshare ESP32-P4 boards, one Elecrow CrowPanel board, and the display-less Waveshare ESP32-P4-Pico paired with a Waveshare DSI display:
 
 | Board | Display | Touch | Camera |
 |-------|---------|-------|--------|
@@ -29,8 +29,9 @@ Kern supports five Waveshare ESP32-P4 boards and one Elecrow CrowPanel board:
 | [ESP32-P4-WiFi6-Touch-LCD-4.3](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm) (`wave_43`) | 480x800 MIPI DSI | GT911 | OV5647, included |
 | [ESP32-P4-WiFi6-Touch-LCD-7B](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-7b.htm) (`wave_7b`) | 1024x600 MIPI DSI | GT911 | OV5647, sold separately |
 | [CrowPanel Advanced 10.1" ESP32-P4](https://github.com/Elecrow-RD/CrowPanel-Advanced-10.1inch-ESP32-P4-HMI-AI-Display-1024x600-IPS-Touch-Screen) and 7" siblings (`crowpanel`) | 1024x600 MIPI DSI | GT911 | SC2336, included |
+| [ESP32-P4-Pico](https://www.waveshare.com/esp32-p4-pico.htm) (`p4_pico`) with a [5-DSI-TOUCH-A](https://www.waveshare.com/wiki/5-DSI-TOUCH-A) | 720x1280 MIPI DSI, sold separately | GT911, on the display | sold separately, OV5647 |
 
-ESP32-P4 does not contain radio (WiFi, BLE), but these boards have a radio in a secondary chip (ESP32-C6 mini). Exploring radio-less, simpler and cheaper ESP32-P4-only boards is part of the project's hardware research.
+ESP32-P4 does not contain radio (WiFi, BLE), but the Touch-LCD and CrowPanel boards have a radio in a secondary chip (ESP32-C6 mini). The ESP32-P4-Pico has no radio chip at all; it is the first radio-less target. It drives Waveshare's 5-DSI-TOUCH-A, the same HX8394 panel as the ESP32-P4-WiFi6-Touch-LCD-5, over the 22-pin cable included with the display; the display also needs 5 V from the Pico's header.
 
 A MIPI CSI camera module is required for all boards. Kern ships drivers for the
 OV5647 and SC2336 sensors and probes for whichever one is attached at boot, so
@@ -38,12 +39,16 @@ either sensor works on any board. The 4B is the one board sold without a camera:
 pair it with an OV5647 module carrying a DW9714 voice coil motor, which is the
 only combination that gets autofocus.
 
+### Enclosures
+
+3D-printable enclosures for several of these boards live in their own repository, [P4Enclosures](https://github.com/odudex/P4Enclosures), with one folder per board named after its Kern target. The FreeCAD designs that used to be in this repository's `enclosures/` folder are kept there under `FreeCAD_legacy/`.
+
 ## Prerequisites
 
-Kern targets [ESP-IDF v6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/index.html). Install it for the `esp32p4` target:
+Kern targets [ESP-IDF v6.1.1](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32p4/get-started/index.html). Install it for the `esp32p4` target:
 
 ```bash
-git clone --depth 1 --recurse-submodules --shallow-submodules -b v6.1 https://github.com/espressif/esp-idf.git ~/esp/esp-idf
+git clone --depth 1 --recurse-submodules --shallow-submodules -b v6.1.1 https://github.com/espressif/esp-idf.git ~/esp/esp-idf
 ~/esp/esp-idf/install.sh esp32p4
 . ~/esp/esp-idf/export.sh
 ```
@@ -54,7 +59,7 @@ For formatting, host tests, and the desktop simulator, Nix users can enter the d
 nix develop
 ```
 
-The Nix shell intentionally provides host tools only. Firmware builds still require the separate ESP-IDF v6.1 installation above; `just build` uses an existing `IDF_PATH` or falls back to `~/esp/esp-idf`.
+The Nix shell intentionally provides host tools only. Firmware builds still require the separate ESP-IDF v6.1.1 installation above; `just build` uses an existing `IDF_PATH` or falls back to `~/esp/esp-idf`.
 
 ## Build
 
@@ -80,13 +85,14 @@ git submodule update --init --recursive
 
 ### Building the Project
 
-Build with [just](https://github.com/casey/just) (recommended) or `idf.py` directly. All `just` commands accept a board parameter, one of `wave_4b` (default), `wave_35`, `wave_5`, `wave_43`, `crowpanel`, or `wave_7b`:
+Build with [just](https://github.com/casey/just) (recommended) or `idf.py` directly. All `just` commands accept a board parameter, one of `wave_4b` (default), `wave_35`, `wave_5`, `wave_43`, `crowpanel`, `wave_7b`, or `p4_pico`:
 
 ```bash
 just build              # Build for wave_4b (default)
 just build wave_35      # Build for wave_35
 just build wave_5       # Build for wave_5
 just build wave_43      # Build for wave_43
+just build p4_pico      # Build for the ESP32-P4-Pico + 5-DSI-TOUCH-A
 just build crowpanel    # Build for CrowPanel 7" / 10.1"
 just build wave_7b      # Build for wave_7b
 just flash wave_5       # Flash for wave_5
@@ -95,6 +101,8 @@ just clean              # Wipe all build_<board> dirs + sdkconfig
 ```
 
 ESP32-P4 chip revision v3.x needs its own image: ESP-IDF builds for either v0.x/v1.x or v3.x silicon, never both. Append `_v3` to any board (`just build wave_43_v3`, `just flash wave_43_v3`) to build with the `sdkconfig.rev3` overlay into `build_<board>_v3/`. The web flasher reads the chip revision on connect and picks the matching build.
+
+Published releases are built by `scripts/release.sh`, which runs `just build-secure <board>` for every board, into `build_secure_<board>/`. That adds two overlays: `sdkconfig.release` (WARN-level logs, a silent reboot on panic instead of a register and stack dump, silent assertions) and `sdkconfig.secure` (a bootloader that verifies the app, the Secure Boot menu, anti-rollback). The release zip carries the frozen bootloader from `kern_secure_boot/bootloaders/`, not the one that build produces. `just build-release <board>` applies only the release overlay and keeps a plain bootloader, to reproduce release logging and panic behaviour on a development board; `just build` is the development configuration.
 
 Or using `idf.py` directly:
 
@@ -110,6 +118,9 @@ idf.py -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.wave_5' buil
 
 # wave_43
 idf.py -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.wave_43' build
+
+# p4_pico
+idf.py -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.p4_pico' build
 
 # crowpanel (7" / 10.1")
 idf.py -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.crowpanel' build
@@ -131,6 +142,7 @@ just sim                # Run simulator as wave_4b (720x720) with webcam (V4L2)
 just sim wave_35        # Run simulator as wave_35 (320x480)
 just sim wave_5         # Run simulator as wave_5 (720x1280)
 just sim wave_43        # Run simulator as wave_43 (480x800)
+just sim p4_pico        # Run simulator as p4_pico (720x1280)
 just sim crowpanel      # Run simulator as crowpanel (1024x600)
 just sim wave_7b        # Run simulator as wave_7b (1024x600)
 just sim-build wave_35  # Build only
@@ -241,6 +253,7 @@ Pre-release firmware is provided **for research and testing purposes only**. Any
 | `wave_43` | Waveshare ESP32-P4-WiFi6-Touch-LCD-4.3 | 480x800 MIPI DSI |
 | `crowpanel` | CrowPanel Advanced 7" / 10.1" ESP32-P4 | 1024x600 MIPI DSI |
 | `wave_7b` | Waveshare ESP32-P4-WiFi6-Touch-LCD-7B | 1024x600 MIPI DSI |
+| `p4_pico` | Waveshare ESP32-P4-Pico + 5-DSI-TOUCH-A | 720x1280 MIPI DSI |
 
 ### Requirements
 
@@ -249,7 +262,7 @@ Pre-release firmware is provided **for research and testing purposes only**. Any
 
 ### Steps
 
-1. Download the zip for your device from the [Releases](https://github.com/odudex/Kern/releases) page (e.g. `kern-wave_4b-v0.0.3.zip`).
+1. Download the zip for your device from the [Releases](https://github.com/odudex/Kern/releases) page (e.g. `kern-wave_4b-v0.0.3.zip`). Boards with ESP32-P4 chip revision v3.x need the `_v3` zip (e.g. `kern-wave_4b_v3-v0.0.3.zip`); esptool prints the revision when it connects, as in `Chip type: ESP32-P4 (revision v3.2)`. Download `SHA256SUMS` and its signature from the same release and [verify the zip](#verifying-a-release) before flashing.
 
 2. Unzip the package:
 
@@ -279,9 +292,27 @@ esptool --chip esp32p4 --baud 460800 write-flash 0x0 kern-v0.0.3.hex
 
 > **Note:** The `.hex` image is sparse: it writes only the regions it contains, so the NVS partition (PIN, settings) and stored data survive reflashing. For a factory-clean install, erase everything first: `esptool --chip esp32p4 erase-flash`, then flash the image.
 
+### Verifying a Release
+
+Each release carries `SHA256SUMS`, the checksums of its zips, and `SHA256SUMS.asc`, a GPG signature over that file (`SHA256SUMS.sig` in releases up to v0.0.21). The signing key is published at https://github.com/odudex.gpg, with the fingerprint:
+
+```
+CD48 298A 386C E34F 3A9F  EE3E B9AA 47C3 E81D D14C
+```
+
+Next to the zip and the two checksum files, run:
+
+```bash
+curl -fsSL https://github.com/odudex.gpg | gpg --import
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+`gpg --verify` must report a good signature and print the fingerprint above; its warning that the key is not certified is expected for a key you have not signed yourself. `sha256sum` must report `OK` for the zip you downloaded. The same key signs `kern_secure_boot/SHA256SUMS`, which covers the secure boot public keys and the frozen bootloaders.
+
 ### Updating via SD card
 
-A device already running signed firmware updates without any computer: copy `firmware-signed.bin` from the zip onto a SD card, insert it, and go to **Settings → Firmware Update**. The device verifies the signature before installing and keeps the previous firmware as an automatic fallback.
+A device already running signed firmware updates without any computer: copy `firmware-signed.bin` from the zip (the `_v3` zip on v3.x chips) onto a SD card, insert it, and go to **Settings → Firmware Update**. The device verifies the signature and the chip revision before installing and keeps the previous firmware as an automatic fallback.
 
 ## Community
 

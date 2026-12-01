@@ -7,35 +7,34 @@
  */
 
 #include "scan.h"
-#include "../../../components/cUR/src/types/bytes_type.h"
-#include "../../../components/cUR/src/types/psbt.h"
+#include "../../core/bip138_backup.h"
 #include "../../core/bip322.h"
 #include "../../core/kef.h"
 #include "../../core/key.h"
 #include "../../core/message_sign.h"
+#include "../../core/payload_classify.h"
 #include "../../core/psbt.h"
 #include "../../core/wallet.h"
-#include "../../qr/encoder.h"
 #include "../../qr/parser.h"
-#include "../../qr/scanner.h"
 #include "../../ui/dialog.h"
 #include "../../ui/oneshot.h"
 #include "../../ui/theme_widgets.h"
 #include "../../utils/secure_mem.h"
 #include "../../utils/session_cleanup.h"
+#include "../../utils/text_file.h"
 #include "../load_descriptor_storage.h"
 #include "../shared/address_checker.h"
 #include "../shared/descriptor_loader.h"
 #include "../shared/kef_decrypt_page.h"
+#include "../shared/qr_scanner.h"
 #include "scan_internal.h"
 #include "sd_card.h"
+#include "types/bytes_type.h"
+#include "types/psbt.h"
 #include <lvgl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <wally_address.h>
-#include <wally_bip39.h>
 #include <wally_core.h>
 #include <wally_psbt.h>
 
@@ -45,6 +44,8 @@ scan_ctx_t scan_ctx = {
 };
 
 static ui_oneshot_t deferred_timer;
+static uint8_t *pending_bip138 = NULL;
+static size_t pending_bip138_len = 0;
 
 // Shows a progress dialog and runs cb from a one-shot timer so LVGL renders
 // the dialog before the slow work starts.
@@ -57,58 +58,6 @@ void scan_defer_with_progress(const char *title, const char *text,
 
 static void scan_kef_return_cb(void);
 static void scan_kef_success_cb(const uint8_t *data, size_t len);
-
-static bool is_descriptor_prefix(const char *data) {
-  return strncmp(data, "wsh(", 4) == 0 || strncmp(data, "sh(", 3) == 0 ||
-         strncmp(data, "wpkh(", 5) == 0 || strncmp(data, "pkh(", 4) == 0 ||
-         strncmp(data, "tr(", 3) == 0;
-}
-
-static bool is_bluewallet_descriptor(const char *data) {
-  return strstr(data, "Policy:") != NULL;
-}
-
-typedef enum {
-  ADDRESS_NETWORK_NONE,
-  ADDRESS_NETWORK_MAINNET,
-  ADDRESS_NETWORK_TESTNET,
-} address_network_t;
-
-static address_network_t detect_address_network(const char *data) {
-  const char *addr = data;
-  char *stripped = NULL;
-
-  // Strip BIP21 prefix
-  if (strncasecmp(data, "bitcoin:", 8) == 0) {
-    const char *start = data + 8;
-    const char *query = strchr(start, '?');
-    size_t addr_len = query ? (size_t)(query - start) : strlen(start);
-    stripped = strndup(start, addr_len);
-    if (!stripped)
-      return ADDRESS_NETWORK_NONE;
-    addr = stripped;
-  }
-
-  unsigned char script[128];
-  size_t written = 0;
-  address_network_t result = ADDRESS_NETWORK_NONE;
-
-  if (wally_addr_segwit_to_bytes(addr, "bc", 0, script, sizeof(script),
-                                 &written) == WALLY_OK ||
-      wally_address_to_scriptpubkey(addr, WALLY_NETWORK_BITCOIN_MAINNET, script,
-                                    sizeof(script), &written) == WALLY_OK) {
-    result = ADDRESS_NETWORK_MAINNET;
-  } else if (wally_addr_segwit_to_bytes(addr, "tb", 0, script, sizeof(script),
-                                        &written) == WALLY_OK ||
-             wally_address_to_scriptpubkey(addr, WALLY_NETWORK_BITCOIN_TESTNET,
-                                           script, sizeof(script),
-                                           &written) == WALLY_OK) {
-    result = ADDRESS_NETWORK_TESTNET;
-  }
-
-  free(stripped);
-  return result;
-}
 
 void scan_dismiss_progress(void) {
   if (scan_ctx.progress_dialog) {
@@ -126,82 +75,78 @@ static void finish_dispatch(char *qr_content, size_t qr_content_len,
                             bool parse_success, int detected_format) {
   scan_ctx.is_message_sign = false;
 
-  // Layer 2: plaintext/binary heuristics — try each parser in priority order
+  // Layer 2: plaintext/binary heuristics — classify in core/payload_classify
   if (!parse_success && qr_content) {
-    // 1. Message
-    if (message_sign_parse(qr_content, &scan_ctx.message)) {
+    payload_classification_t c;
+    payload_classify_text(qr_content, qr_content_len, &c);
+
+    switch (c.kind) {
+    case PAYLOAD_KIND_MESSAGE_SIGN:
+      message_sign_free_parsed(&scan_ctx.message);
+      scan_ctx.message = c.message;
+      memset(&c.message, 0, sizeof(c.message));
       scan_ctx.is_message_sign = true;
       parse_success = true;
-    } else if (strncmp(qr_content, "signmessage ", 12) == 0) {
+      break;
+
+    case PAYLOAD_KIND_INVALID_MESSAGE_SIGN:
+      payload_classify_free(&c);
       dialog_show_error_timeout("Invalid message signing request",
                                 scan_ctx.return_cb, 0);
       SECURE_FREE_STRING(qr_content);
       return;
-    }
 
-    // 2. PSBT (base64)
-    if (!parse_success) {
-      parse_success = scan_psbt_parse_base64(qr_content);
-    }
+    case PAYLOAD_KIND_PSBT:
+      scan_psbt_cleanup();
+      scan_ctx.psbt = c.psbt;
+      c.psbt = NULL;
+      scan_ctx.source_base64 = c.psbt_is_base64;
+      parse_success = true;
+      break;
 
-    // 3. Descriptor
-    if (!parse_success && (is_descriptor_prefix(qr_content) ||
-                           is_bluewallet_descriptor(qr_content))) {
+    case PAYLOAD_KIND_DESCRIPTOR:
+      payload_classify_free(&c);
       scan_handle_descriptor(qr_content);
+      SECURE_FREE_STRING(qr_content);
+      return;
+
+    case PAYLOAD_KIND_ADDRESS: {
+      bool addr_is_mainnet = (c.address_network == PAYLOAD_ADDRESS_MAINNET);
+      bool wallet_is_mainnet = (wallet_get_network() == WALLET_NETWORK_MAINNET);
+      payload_classify_free(&c);
+      if (addr_is_mainnet == wallet_is_mainnet) {
+        scan_handle_address(qr_content);
+      } else {
+        dialog_show_error_timeout(
+            addr_is_mainnet ? "Address is for Mainnet, wallet is on Testnet"
+                            : "Address is for Testnet, wallet is on Mainnet",
+            scan_ctx.return_cb, 3000);
+      }
       SECURE_FREE_STRING(qr_content);
       return;
     }
 
-    // 4. Address
-    if (!parse_success) {
-      address_network_t addr_net = detect_address_network(qr_content);
-      if (addr_net != ADDRESS_NETWORK_NONE) {
-        bool addr_is_mainnet = (addr_net == ADDRESS_NETWORK_MAINNET);
-        bool wallet_is_mainnet =
-            (wallet_get_network() == WALLET_NETWORK_MAINNET);
-        if (addr_is_mainnet == wallet_is_mainnet) {
-          scan_handle_address(qr_content);
-        } else {
-          dialog_show_error_timeout(
-              addr_is_mainnet ? "Address is for Mainnet, wallet is on Testnet"
-                              : "Address is for Testnet, wallet is on Mainnet",
-              scan_ctx.return_cb, 3000);
-        }
-        SECURE_FREE_STRING(qr_content);
-        return;
-      }
+    case PAYLOAD_KIND_MNEMONIC:
+      payload_classify_free(&c);
+      scan_handle_mnemonic(qr_content, qr_content_len);
+      SECURE_FREE_STRING(qr_content);
+      return;
+
+    case PAYLOAD_KIND_KEF:
+      SECURE_FREE_STRING(qr_content);
+      kef_decrypt_page_create(lv_screen_active(), scan_kef_return_cb,
+                              scan_kef_success_cb, c.kef_envelope,
+                              c.kef_envelope_len);
+      kef_decrypt_page_show();
+      payload_classify_free(&c);
+      return;
+
+    case PAYLOAD_KIND_UNKNOWN:
+    default:
+      break;
     }
 
-    // 5. Mnemonic
-    if (!parse_success) {
-      char *mnemonic =
-          mnemonic_qr_to_mnemonic(qr_content, qr_content_len, NULL);
-      if (mnemonic && bip39_mnemonic_validate(NULL, mnemonic) == WALLY_OK) {
-        SECURE_FREE_STRING(mnemonic);
-        scan_handle_mnemonic(qr_content, qr_content_len);
-        SECURE_FREE_STRING(qr_content);
-        return;
-      }
-      SECURE_FREE_STRING(mnemonic);
-    }
-
-    // 6. Encrypted (KEF) envelope — e.g. a base64-armored descriptor or
-    // mnemonic backup. Tried last so a base64 PSBT is recognized as a PSBT
-    // first. On success the decrypted payload is re-dispatched.
-    if (!parse_success) {
-      size_t env_len = 0;
-      uint8_t *envelope = kef_envelope_from_bytes((const uint8_t *)qr_content,
-                                                  qr_content_len, &env_len);
-      if (envelope) {
-        SECURE_FREE_STRING(qr_content);
-        kef_decrypt_page_create(lv_screen_active(), scan_kef_return_cb,
-                                scan_kef_success_cb, envelope, env_len);
-        kef_decrypt_page_show();
-        free(envelope);
-        return;
-      }
-    }
-
+    payload_classify_free(&c);
     SECURE_FREE_STRING(qr_content);
   }
 
@@ -362,73 +307,6 @@ static void reset_export_context(const char *save_dir,
            source_name ? source_name : "");
 }
 
-// Normalizes a text file's contents into the single string the layer-2
-// detectors expect from a QR: strips a UTF-8 BOM, drops comment and blank
-// lines (a comment's first non-whitespace character is '#'; a descriptor's
-// "#checksum" suffix is mid-line and so survives), trims each line, then
-// rejoins. Editor-wrapped base64 PSBTs and descriptors are joined without a
-// separator; anything else (e.g. a word-per-line mnemonic backup) gets a
-// single space between lines. BlueWallet "Policy:" files keep their layout —
-// that parser reads the lines itself. Returns a heap string, or NULL when no
-// content line exists.
-static char *normalize_file_text(const uint8_t *data, size_t len) {
-  const char *text = (const char *)data;
-  if (len >= 3 && memcmp(text, "\xEF\xBB\xBF", 3) == 0) {
-    text += 3;
-    len -= 3;
-  }
-
-  char *out = malloc(len + 1);
-  if (!out)
-    return NULL;
-
-  size_t n = 0;
-  const char *sep = NULL;
-  size_t i = 0;
-  while (i < len) {
-    size_t s = i;
-    while (i < len && text[i] != '\n')
-      i++;
-    size_t e = i;
-    if (i < len)
-      i++; // step past '\n'
-
-    while (s < e && (text[s] == ' ' || text[s] == '\t' || text[s] == '\r'))
-      s++;
-    while (e > s &&
-           (text[e - 1] == ' ' || text[e - 1] == '\t' || text[e - 1] == '\r'))
-      e--;
-    if (s == e || text[s] == '#')
-      continue; // blank or comment line
-
-    if (!sep) { // first content line decides how the rest are joined
-      sep = (e - s >= 6 && (strncmp(text + s, "cHNidP", 6) == 0 ||
-                            is_descriptor_prefix(text + s)))
-                ? ""
-                : " ";
-    } else if (*sep) {
-      out[n++] = ' ';
-    }
-    memcpy(out + n, text + s, e - s);
-    n += e - s;
-  }
-  out[n] = '\0';
-
-  if (n == 0 || strstr(out, "Policy:")) {
-    // BlueWallet files are re-emitted whole; an all-comment/blank file is
-    // reported as having no content.
-    SECURE_FREE_BUFFER(out, n);
-    if (n == 0)
-      return NULL;
-    out = malloc(len + 1);
-    if (!out)
-      return NULL;
-    memcpy(out, text, len);
-    out[len] = '\0';
-  }
-  return out;
-}
-
 static void scan_kef_return_cb(void) {
   kef_decrypt_page_destroy();
   if (scan_ctx.return_cb)
@@ -453,6 +331,38 @@ static void scan_kef_success_cb(const uint8_t *data, size_t len) {
   finish_dispatch(content, len, false, FORMAT_NONE);
 }
 
+static void deferred_bip138_cb(lv_timer_t *timer) {
+  (void)timer;
+  char *descriptor = NULL;
+  bool opened = bip138_backup_decrypt_any(pending_bip138, pending_bip138_len,
+                                          &descriptor, NULL);
+  free(pending_bip138);
+  pending_bip138 = NULL;
+  pending_bip138_len = 0;
+  scan_dismiss_progress();
+  if (!opened) {
+    dialog_show_error_timeout("Backup is not addressed to the loaded key",
+                              scan_ctx.return_cb, 0);
+    return;
+  }
+  scan_handle_descriptor(descriptor);
+  SECURE_FREE_STRING(descriptor);
+}
+
+static void scan_handle_bip138(const uint8_t *data, size_t len) {
+  free(pending_bip138);
+  pending_bip138_len = 0;
+  pending_bip138 = malloc(len);
+  if (!pending_bip138) {
+    dialog_show_error_timeout("Out of memory", scan_ctx.return_cb, 0);
+    return;
+  }
+  memcpy(pending_bip138, data, len);
+  pending_bip138_len = len;
+  scan_defer_with_progress("Descriptor Backup", "Opening backup...",
+                           deferred_bip138_cb);
+}
+
 void scan_load_content(lv_obj_t *parent, const uint8_t *data, size_t len,
                        const char *save_dir, const char *source_name,
                        void (*return_cb)(void), void (*complete_cb)(void)) {
@@ -470,9 +380,14 @@ void scan_load_content(lv_obj_t *parent, const uint8_t *data, size_t len,
   scan_psbt_cleanup();
   bool parse_success = psbt_parse_payload(data, len, &scan_ctx.psbt);
 
+  if (!parse_success && bip138_backup_detect(data, len)) {
+    scan_handle_bip138(data, len);
+    return;
+  }
+
   char *content = NULL;
   if (!parse_success) {
-    content = normalize_file_text(data, len);
+    content = text_file_normalize(data, len);
     if (!content) {
       dialog_show_error_timeout("No loadable content in file",
                                 scan_ctx.return_cb, 0);
@@ -515,6 +430,9 @@ void scan_page_destroy(void) {
   session_cleanup_unregister(scan_page_destroy);
   ui_oneshot_cancel(&deferred_timer);
   scan_dismiss_progress();
+  free(pending_bip138);
+  pending_bip138 = NULL;
+  pending_bip138_len = 0;
   scan_export_destroy_menu();
   qr_scanner_page_destroy();
   load_descriptor_storage_page_destroy();

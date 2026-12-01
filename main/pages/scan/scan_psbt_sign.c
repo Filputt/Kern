@@ -3,11 +3,12 @@
  */
 
 #include "../../core/psbt.h"
+#include "../../core/secp_hardening.h"
 #include "../../core/settings.h"
 #include "../../qr/parser.h"
-#include "../../qr/viewer.h"
 #include "../../ui/dialog.h"
 #include "../../ui/menu.h"
+#include "../shared/qr_viewer.h"
 #include "scan.h"
 #include "scan_internal.h"
 #include "sd_card.h"
@@ -46,6 +47,7 @@ static void deferred_sign_cb(lv_timer_t *timer) {
       .allow_expected_owned = settings_get_expected_owned_signing(),
   };
   psbt_sign_result_t sign_result;
+  secp_blind_refresh();
   size_t signatures_added =
       psbt_sign(scan_ctx.psbt, scan_ctx.is_testnet, sign_policy, &sign_result);
 
@@ -55,29 +57,7 @@ static void deferred_sign_cb(lv_timer_t *timer) {
     return;
   }
 
-  if (scan_ctx.signed_psbt_base64) {
-    wally_free_string(scan_ctx.signed_psbt_base64);
-    scan_ctx.signed_psbt_base64 = NULL;
-  }
-
-  // Trimming rebuilds the PSBT from its tx and drops global unknowns, which
-  // would strip the BIP322 message field — export those untrimmed (tiny).
-  struct wally_psbt *trimmed_psbt =
-      scan_ctx.is_bip322 ? NULL : psbt_trim(scan_ctx.psbt);
-  struct wally_psbt *export_psbt = trimmed_psbt ? trimmed_psbt : scan_ctx.psbt;
-
-  int ret = wally_psbt_to_base64(export_psbt, 0, &scan_ctx.signed_psbt_base64);
-
-  if (trimmed_psbt) {
-    wally_psbt_free(trimmed_psbt);
-  }
-
   scan_dismiss_progress();
-
-  if (ret != WALLY_OK) {
-    dialog_show_error_timeout("Failed to encode PSBT", NULL, 2000);
-    return;
-  }
 
   scan_ctx.saved_return_cb =
       scan_ctx.complete_cb ? scan_ctx.complete_cb : scan_ctx.return_cb;
@@ -103,15 +83,25 @@ static void deferred_sign_cb(lv_timer_t *timer) {
   // harvesting one signature per session relies on: each round looks like a
   // clean success. Name the shortfall before the export menu appears.
   if (sign_result.signed_ok < sign_result.attempted) {
+    size_t shortfall = sign_result.attempted - sign_result.signed_ok;
     char body[320];
-    snprintf(body, sizeof(body),
-             "%zu of %zu inputs belonging to this wallet did not receive a "
-             "signature.\n\n"
-             "The exported PSBT is incomplete. If you did not expect this, do "
-             "not treat the transaction as reviewed -- re-export it from the "
-             "coordinator with full previous transactions and try again.",
-             sign_result.attempted - sign_result.signed_ok,
-             sign_result.attempted);
+    if (sign_result.missing_keys == shortfall)
+      snprintf(body, sizeof(body),
+               "%zu of %zu inputs belonging to this wallet were signed by only "
+               "some of the keys of this wallet they list.\n\n"
+               "The exported PSBT is incomplete: a spending path that needs "
+               "another key of this wallet, such as a recovery path, is "
+               "still unsigned.",
+               shortfall, sign_result.attempted);
+    else
+      snprintf(body, sizeof(body),
+               "%zu of %zu inputs belonging to this wallet did not receive a "
+               "signature.\n\n"
+               "The exported PSBT is incomplete. If you did not expect this, "
+               "do not treat the transaction as reviewed -- re-export it from "
+               "the coordinator with full previous transactions and try "
+               "again.",
+               shortfall, sign_result.attempted);
     dialog_show_info("Incomplete signing", body, partial_sign_ack_cb, NULL,
                      DIALOG_STYLE_FULLSCREEN);
     return;
@@ -146,9 +136,25 @@ static void export_show_qr_cb(void) {
   if (export_format == FORMAT_NONE && scan_ctx.source_name[0])
     export_format = FORMAT_UR;
 
-  if (!qr_viewer_page_create_with_format(
-          lv_screen_active(), export_format, scan_ctx.signed_psbt_base64,
-          "Signed PSBT", scan_qr_viewer_return_cb)) {
+  // The QR code is the PSBT's last use, so it is trimmed in place. The error
+  // paths below leave the flow for that reason: back at the chooser, an SD
+  // export would save it trimmed. Trimming drops global unknowns, which would
+  // strip the BIP322 message field — export those untrimmed (tiny).
+  if (!scan_ctx.is_bip322)
+    psbt_trim(scan_ctx.psbt);
+
+  char *base64 = NULL;
+  if (wally_psbt_to_base64(scan_ctx.psbt, 0, &base64) != WALLY_OK) {
+    dialog_show_error_timeout("Failed to encode PSBT", scan_ctx.return_cb,
+                              2000);
+    return;
+  }
+
+  bool created = qr_viewer_page_create_with_format(
+      lv_screen_active(), export_format, base64, "Signed PSBT",
+      scan_qr_viewer_return_cb);
+  wally_free_string(base64);
+  if (!created) {
     dialog_show_error_timeout("Failed to create QR viewer", scan_ctx.return_cb,
                               2000);
     return;
@@ -169,7 +175,7 @@ static void export_saved_dialog_cb(void *user_data) {
 // Writes the signed PSBT to scan_ctx.export_dir under an auto-generated,
 // non-clobbering name, mirroring the source encoding — base64 text saves as
 // .txt, binary as .psbt. Unlike QR export there is no payload-size pressure,
-// so the full PSBT is serialized rather than the trimmed copy.
+// so the PSBT is serialized whole: only the QR export trims it.
 static void deferred_export_save_cb(lv_timer_t *timer) {
   (void)timer;
 

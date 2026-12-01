@@ -3,11 +3,15 @@ build/
 build_wave_35/
 build_pbkdf2_*/
 build_scanprof_*/
+build_release_*/
+build_sbtest_*/
+build_secure_*/
 build_wave_4b/
 build_wave_43/
 build_wave_5/
 build_wave_7b/
 build_crowpanel/
+build_p4_pico/
 build_*_v3/
 build_wave_7b/
 sdkconfig
@@ -48,6 +52,8 @@ main/core/test/test_purpose_binding
 main/core/test/test_registry_match
 main/core/test/test_registry_parse
 main/core/test/test_psbt_classify
+main/core/test/test_psbt_review
+main/core/test/test_payload_classify
 main/core/test/test_miniscript_policy
 main/core/test/test_bip322
 main/core/test/test_estimated_entropy

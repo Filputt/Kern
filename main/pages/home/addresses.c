@@ -1,23 +1,25 @@
 // Addresses Page - Displays receive and change addresses
 
 #include "addresses.h"
+#include "../../core/descriptor_branch.h"
 #include "../../core/registry.h"
 #include "../../core/ss_whitelist.h"
 #include "../../core/storage.h"
 #include "../../core/wallet.h"
-#include "../../qr/encoder.h"
-#include "../../qr/scanner.h"
-#include "../../qr/viewer.h"
+#include "../../ui/address_label.h"
 #include "../../ui/assets/icons.h"
 #include "../../ui/dialog.h"
 #include "../../ui/input_helpers.h"
 #include "../../ui/key_info.h"
+#include "../../ui/qr_widget.h"
 #include "../../ui/text_fit.h"
 #include "../../ui/theme_widgets.h"
 #include "../../ui/wallet_source_picker.h"
 #include "../../utils/session_cleanup.h"
 #include "../settings/wallet_settings.h"
 #include "../shared/address_checker.h"
+#include "../shared/qr_scanner.h"
+#include "../shared/qr_viewer.h"
 #include <lvgl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +27,7 @@
 #include <string.h>
 #include <wally_address.h>
 #include <wally_core.h>
+#include <wally_descriptor.h>
 
 #define NUM_ADDRESSES 8
 #define ADDRESS_INDEX_FIT_ALLOWANCE 6
@@ -54,6 +57,12 @@ static bool active_descriptor_only = false;
 static bool show_change = false;
 static uint32_t address_offset = 0;
 
+/* The branch copy of the registered descriptor the list last showed, kept
+ * while the page lives so paging costs one BIP32 step per key and address. */
+static struct wally_descriptor *branch_desc = NULL;
+static const struct wally_descriptor *branch_of = NULL;
+static uint32_t branch_multi_index = 0;
+
 static char stored_addresses[NUM_ADDRESSES][128];
 static uint32_t stored_indices[NUM_ADDRESSES];
 static int stored_count = 0;
@@ -61,30 +70,6 @@ static int stored_count = 0;
 static void refresh_address_list(void);
 static void scan_button_cb(lv_event_t *e);
 static void return_from_scan_cb(void);
-
-// Format address as 4-char blocks with alternating main/highlight colors
-static void format_address_colored_blocks(char *dest, size_t dest_size,
-                                          const char *address) {
-  lv_color32_t c1 = lv_color_to_32(primary_color(), LV_OPA_COVER);
-  lv_color32_t c2 = lv_color_to_32(highlight_color(), LV_OPA_COVER);
-  uint32_t hex1 = (c1.red << 16) | (c1.green << 8) | c1.blue;
-  uint32_t hex2 = (c2.red << 16) | (c2.green << 8) | c2.blue;
-
-  size_t len = strlen(address);
-  size_t written = 0;
-  dest[0] = '\0';
-
-  for (size_t pos = 0; pos < len; pos += 4) {
-    uint32_t color = ((pos / 4) % 2 == 0) ? hex1 : hex2;
-    size_t chunk = (len - pos < 4) ? (len - pos) : 4;
-    int n = snprintf(dest + written, dest_size - written, "%s#%06X %.*s#",
-                     (pos > 0) ? " " : "", (unsigned)color, (int)chunk,
-                     address + pos);
-    if (n < 0 || (size_t)n >= dest_size - written)
-      break;
-    written += n;
-  }
-}
 
 static void show_address_detail(int index);
 
@@ -227,19 +212,11 @@ static void show_address_detail(int index) {
   qr_viewer_attach_fullscreen(qr_container, qr_payload, title);
   free(upper);
 
-  // Full address text with alternating colored 4-char blocks
-  char colored_addr[512];
-  format_address_colored_blocks(colored_addr, sizeof(colored_addr), address);
-  lv_obj_t *addr_label = lv_label_create(content);
-  lv_label_set_recolor(addr_label, true);
-  lv_label_set_text(addr_label, colored_addr);
+  lv_obj_t *addr_label = address_label_create(content, address);
   if (landscape)
     lv_obj_set_width(addr_label, scr_w - 2 * pad - square_size - pad);
   else
     lv_obj_set_width(addr_label, LV_PCT(95));
-  lv_label_set_long_mode(addr_label, LV_LABEL_LONG_WRAP);
-  lv_obj_set_style_text_align(addr_label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_font(addr_label, theme_font_medium(), 0);
 
   // Back button
   detail_back_button = ui_create_back_button(parent, detail_back_cb);
@@ -249,6 +226,12 @@ static void show_address_detail(int index) {
 static void address_button_cb(lv_event_t *e) {
   int index = (int)(intptr_t)lv_event_get_user_data(e);
   show_address_detail(index);
+}
+
+static void branch_cache_clear(void) {
+  wally_descriptor_free(branch_desc);
+  branch_desc = NULL;
+  branch_of = NULL;
 }
 
 static void refresh_address_list(void) {
@@ -277,6 +260,20 @@ static void refresh_address_list(void) {
       return;
   }
 
+  uint32_t mp = (reg_entry && reg_entry->num_paths > 1) ? chain : 0;
+  if (reg_entry && (branch_of != reg_entry->desc || branch_multi_index != mp)) {
+    branch_cache_clear();
+    branch_desc = descriptor_branch_alloc(reg_entry->desc, mp);
+    branch_of = reg_entry->desc;
+    branch_multi_index = mp;
+  }
+
+  ss_chain_t ss_chain = {0};
+  if (!reg_entry &&
+      !ss_chain_open(wallet_source_picker_script_type(current_source.source),
+                     current_source.account, chain, is_testnet, &ss_chain))
+    return;
+
   for (uint32_t i = 0; i < NUM_ADDRESSES; i++) {
     uint32_t idx = address_offset + i;
     char addr_buf[SS_ADDRESS_MAX_LEN];
@@ -284,15 +281,14 @@ static void refresh_address_list(void) {
     bool success = false;
 
     if (reg_entry) {
-      uint32_t mp = (reg_entry->num_paths <= 1) ? 0 : chain;
-      int ret = wally_descriptor_to_address(reg_entry->desc, 0, mp, idx, 0,
-                                            &dynamic_addr);
+      int ret = branch_desc
+                    ? wally_descriptor_to_address(branch_desc, 0, 0, idx, 0,
+                                                  &dynamic_addr)
+                    : wally_descriptor_to_address(reg_entry->desc, 0, mp, idx,
+                                                  0, &dynamic_addr);
       success = (ret == WALLY_OK) && dynamic_addr;
     } else {
-      ss_script_type_t script =
-          wallet_source_picker_script_type(current_source.source);
-      success = ss_address(script, current_source.account, chain, idx,
-                           is_testnet, addr_buf, sizeof(addr_buf));
+      success = ss_chain_address(&ss_chain, idx, addr_buf, sizeof(addr_buf));
     }
 
     if (!success)
@@ -350,6 +346,7 @@ static void refresh_address_list(void) {
     lv_obj_add_event_cb(btn, address_button_cb, LV_EVENT_CLICKED,
                         (void *)(intptr_t)si);
   }
+  ss_chain_close(&ss_chain);
 }
 
 static lv_obj_t *create_nav_button(lv_obj_t *parent, const char *text,
@@ -549,5 +546,6 @@ void addresses_page_destroy(void) {
   descriptor_only_index = 0;
   active_descriptor_only = false;
   stored_count = 0;
+  branch_cache_clear();
   address_checker_destroy();
 }

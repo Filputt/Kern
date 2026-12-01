@@ -8,7 +8,7 @@ Kern is a research and development project exploring new hardware and Bitcoin se
 
 1. Fork the repository and clone it locally.
 2. Initialize submodules: `git submodule update --init --recursive`
-3. Set up ESP-IDF v6.1 and source the environment: `source ~/esp/esp-idf/export.sh`
+3. Set up ESP-IDF v6.1.1 and source the environment: `source ~/esp/esp-idf/export.sh`
 4. Build the project: `idf.py build` (or `just build`)
 
 ## Development Guidelines
@@ -32,13 +32,13 @@ Do not introduce UI dependencies into core modules. If a core function needs use
   ```bash
   ./scripts/format.sh
   ```
-  This runs `clang-format` on all `.c` and `.h` files in `main/` and first-party components. It requires clang-format 21, the major ESP-IDF v6.1 ships: install it with `$IDF_PATH/tools/idf_tools.py install esp-clang` and re-source `export.sh`, or with `pip install 'clang-format==21.1.*'`, or enter `nix develop`. Other majors format a few constructs differently, so the script refuses to run with them; set `CLANG_FORMAT=/path/to/clang-format` if the right one is not first on your PATH.
+  This runs `clang-format` on all `.c` and `.h` files in `main/` and first-party components. It requires clang-format 21, the major ESP-IDF v6.1.1 ships: install it with `$IDF_PATH/tools/idf_tools.py install esp-clang` and re-source `export.sh`, or with `pip install 'clang-format==21.1.*'`, or enter `nix develop`. Other majors format a few constructs differently, so the script refuses to run with them; set `CLANG_FORMAT=/path/to/clang-format` if the right one is not first on your PATH.
 
 ### Static Analysis
 
 The project uses two static analysis tools to catch bugs early. Both are available after sourcing ESP-IDF (`source ~/esp/esp-idf/export.sh`), except `cppcheck` which is installed separately.
 
-Both tools cover `main/` and first-party components (`bbqr`, `cUR`, `k_quirc`, `sd_card`, `video`, `wave_4b`, `wave_35`, `wave_43`, `crowpanel`, `wave_7b`). `libwally-core` and `wave_5` are excluded (third-party upstream code: libwally-core is the original; wave_5 ships a vendored ST-style HX8394 driver).
+Both tools cover `main/` and first-party components (`bbqr`, `cUR`, `k_quirc`, `sd_card`, `video`, `wave_4b`, `wave_35`, `wave_5`, `wave_43`, `crowpanel`, `wave_7b`, `p4_pico`). `libwally-core` and `esp_lcd_hx8394` are excluded (third-party upstream code: libwally-core is the original; esp_lcd_hx8394 is a vendored ST-style HX8394 driver).
 
 **clang-tidy** (recommended, catches real bugs):
 ```bash
@@ -51,8 +51,8 @@ clang-tidy -p build/compile_commands.json main/core/wallet.c
 # Run on all project source files (excluding libwally-core)
 find main components/bbqr components/cUR components/k_quirc \
      components/sd_card components/video \
-     components/wave_4b components/wave_35 components/wave_43 components/crowpanel \
-     components/wave_7b \
+     components/wave_4b components/wave_35 components/wave_5 components/wave_43 components/crowpanel \
+     components/wave_7b components/p4_pico \
      -name '*.c' -not -path '*/build/*' 2>/dev/null | \
   xargs -P$(nproc) -I{} clang-tidy -p build/compile_commands.json {}
 ```
@@ -66,8 +66,8 @@ The project `.clang-tidy` config enables bug-finding and security checks tuned f
 # Run on project source directories
 cppcheck main/ components/bbqr components/cUR components/k_quirc \
   components/sd_card components/video \
-  components/wave_4b components/wave_35 components/wave_43 components/crowpanel \
-  components/wave_7b \
+  components/wave_4b components/wave_35 components/wave_5 components/wave_43 components/crowpanel \
+  components/wave_7b components/p4_pico \
   --enable=warning,style,performance \
   --suppress=missingIncludeSystem \
   --suppress=missingInclude \
