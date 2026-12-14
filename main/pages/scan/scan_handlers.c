@@ -7,16 +7,14 @@
 #include "../../core/secp_hardening.h"
 #include "../../core/wallet.h"
 #include "../../qr/seedqr.h"
-#include "../../ui/assets/icons.h"
 #include "../../ui/dialog.h"
-#include "../../ui/theme.h"
 #include "../../utils/secure_mem.h"
 #include "../shared/address_checker.h"
 #include "../shared/descriptor_loader.h"
+#include "../shared/key_confirmation.h"
 #include "kern_wally.h"
 #include "scan_internal.h"
 #include <lvgl.h>
-#include <stdio.h>
 #include <string.h>
 #include <wally_bip32.h>
 #include <wally_bip39.h>
@@ -32,16 +30,18 @@ static void descriptor_load_done_cb(void) {
     scan_ctx.return_cb();
 }
 
-static void scan_descriptor_validation_cb(descriptor_validation_result_t result,
-                                          void *user_data) {
+static void
+scan_descriptor_validation_cb(const descriptor_validation_outcome_t *outcome,
+                              void *user_data) {
   (void)user_data;
 
-  if (result == VALIDATION_SUCCESS) {
-    descriptor_loader_show_loaded_menu(descriptor_load_done_cb);
+  if (outcome->result == VALIDATION_SUCCESS) {
+    descriptor_loader_show_loaded_menu(outcome->registry_id,
+                                       descriptor_load_done_cb);
     return;
   }
 
-  descriptor_loader_show_error(result);
+  descriptor_loader_show_error(outcome);
   if (scan_ctx.return_cb)
     scan_ctx.return_cb();
 }
@@ -115,11 +115,6 @@ void scan_handle_mnemonic(const char *data, size_t len) {
     return;
   }
 
-  // Get current fingerprint
-  char current_fp[9];
-  if (!key_get_fingerprint_hex(current_fp))
-    strcpy(current_fp, "????????");
-
   char new_fp[9];
   if (!key_mnemonic_fingerprint_hex(mnemonic, new_fp)) {
     SECURE_FREE_STRING(mnemonic);
@@ -131,15 +126,5 @@ void scan_handle_mnemonic(const char *data, size_t len) {
   // Store mnemonic for confirmation callback
   scan_ctx.scanned_mnemonic = mnemonic;
 
-  lv_color32_t c = lv_color_to_32(highlight_color(), LV_OPA_COVER);
-  uint32_t highlight = (c.red << 16) | (c.green << 8) | c.blue;
-
-  char msg[256];
-  snprintf(msg, sizeof(msg),
-           "Replace current key?\n\n" ICON_FINGERPRINT " %s\n" LV_SYMBOL_DOWN
-           "\n#%06X " ICON_FINGERPRINT " %s#\n\n"
-           "Passphrase and unregistered descriptors will be discarded.",
-           current_fp, (unsigned)highlight, new_fp);
-
-  dialog_show_confirm(msg, mnemonic_confirm_cb, NULL, DIALOG_STYLE_FULLSCREEN);
+  key_confirmation_show_replace_dialog(new_fp, mnemonic_confirm_cb, NULL);
 }

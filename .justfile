@@ -157,6 +157,7 @@ clean:
 # deploy-site job in .github/workflows/test-all-builds.yml does, so what you see
 # on localhost is what gets deployed. Boards you have not built are simply
 # absent: the flasher still renders, but its CI-build mode cannot fetch them.
+# The screenshots on the landing page appear once `just sim-screenshots` has rendered them.
 # Serve on localhost only -- Web Serial needs a secure context, which
 # http://localhost provides but a LAN IP does not.
 # Serve the landing page + web flasher locally, as GitHub Pages does
@@ -218,6 +219,10 @@ sim-reset:
 # Run simulator with a QR image (software renderer for ssh -X)
 sim-qr IMAGE board="wave_4b": (sim-build board)
     SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software ./simulator/build/kern_simulator --qr-image {{IMAGE}}
+
+# Render UI screenshots of four board shapes into site/screens
+sim-screenshots:
+    scripts/screenshots.sh
 
 # Build simulator with webcam support (V4L2)
 sim-build-webcam board="wave_4b": (_check_board board)

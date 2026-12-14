@@ -154,7 +154,6 @@ set(APP_UTIL_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/utils/camera_pipeline.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/utils/dice_quality.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/utils/estimated_entropy.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../main/utils/session.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/utils/utf8.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/utils/text_file.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/utils/worker_task.c
@@ -181,7 +180,9 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/message_sign.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/payload_classify.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/bip322.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/psbt.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/psbt_audit.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/psbt_classify.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/psbt_sign.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/psbt_gate.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/psbt_parse.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/core/psbt_review.c
@@ -214,10 +215,12 @@ set(APP_UI_SOURCES
     ${APP_UI_DIR}/input_helpers.c
     ${APP_UI_DIR}/keyboard.c
     ${APP_UI_DIR}/menu.c
+    ${APP_UI_DIR}/nav.c
     ${APP_UI_DIR}/numeric_keypad.c
     ${APP_UI_DIR}/oneshot.c
     ${APP_UI_DIR}/path_keypad.c
     ${APP_UI_DIR}/power.c
+    ${APP_UI_DIR}/qr_grid_view.c
     ${APP_UI_DIR}/qr_widget.c
     ${APP_UI_DIR}/word_selector.c
     ${APP_UI_DIR}/wallet_source_picker.c
@@ -225,12 +228,15 @@ set(APP_UI_SOURCES
     ${APP_UI_DIR}/key_info.c
     ${APP_UI_DIR}/text_fit.c
     ${APP_UI_DIR}/sankey.c
+    ${APP_UI_DIR}/session.c
     ${APP_UI_DIR}/settings_row.c
 )
 
 # --- PIN pages ---
 set(PIN_PAGE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/pages/pin/pin_page.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../main/pages/pin/pin_unlock.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../main/pages/pin/pin_setup.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../main/pages/pin/pin_settings.c
 )
 
@@ -303,6 +309,7 @@ set(APP_PAGE_SOURCES
     ${APP_PAGES_DIR}/home/home.c
     ${APP_PAGES_DIR}/home/advanced_tools.c
     ${APP_PAGES_DIR}/home/bip85.c
+    ${APP_PAGES_DIR}/home/mnemonic_xor.c
     ${APP_PAGES_DIR}/home/addresses.c
     ${APP_PAGES_DIR}/home/public_key.c
     ${APP_PAGES_DIR}/home/backup/backup_menu.c
@@ -560,6 +567,18 @@ set_property(TARGET kern_simulator PROPERTY SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../components/secure_memory/secure_memory.c"
     $<TARGET_OBJECTS:kern_sim_runtime>)
+
+# Renders the main pages to PNG files; scripts/screenshots.sh runs it per board.
+add_executable(kern_sim_screenshots
+    src/screenshots.c
+    ../components/secure_memory/secure_memory.c
+    $<TARGET_OBJECTS:kern_sim_runtime>)
+foreach(prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
+    get_target_property(screenshots_${prop} kern_simulator ${prop})
+    if(screenshots_${prop})
+        set_property(TARGET kern_sim_screenshots PROPERTY ${prop} "${screenshots_${prop}}")
+    endif()
+endforeach()
 
 if(NOT APPLE)
     add_executable(kern_sim_cleanup
